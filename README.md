@@ -7,7 +7,9 @@ in the game's own style. It adds a **Completionist** entry to the pause menu
 with everything you are still missing, and lets you track, reveal and teleport
 to it.
 
-<p align="center"><img src="assets/screenshots/pause-menu.png" width="49%"> <img src="assets/screenshots/completionist-menu.png" width="49%"></p>
+<p align="center"><img src="assets/screenshots/reveal.png" width="100%" alt="Reveal: missing items shown through walls"></p>
+
+<p align="center"><img src="assets/screenshots/completionist-menu.png" width="100%" alt="The Completionist menu"></p>
 
 ## Features
 
@@ -24,14 +26,16 @@ to it.
   walls. Double-click a category to hide it from reveal.
 - **Free-fly** (**F2**): fly through walls to get out of bad spots.
 
-<p align="center"><img src="assets/screenshots/tracking.png" width="49%"> <img src="assets/screenshots/reveal.png" width="49%"></p>
+<p align="center"><img src="assets/screenshots/tracking.png" width="100%" alt="A tracked item"></p>
+
+<p align="center"><img src="assets/screenshots/pause-menu.png" width="100%" alt="Completionist in the pause menu"></p>
 
 ## Install
 
 You need Queen's Domain for Windows (PC). The mod runs on
 [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) **v4.0.0**.
 
-### 1. Back up first
+### 1. Back up first (recommended)
 
 Copy these two folders somewhere safe before installing anything:
 
@@ -88,7 +92,7 @@ Delete `Win64\ue4ss\Mods\Completionist` - or run
 
 The **Help** button in the menu explains all of this in the game.
 
-<p align="center"><img src="assets/screenshots/help.png" width="60%"></p>
+<p align="center"><img src="assets/screenshots/help.png" width="100%" alt="The Help panel"></p>
 
 ## Good to know
 
