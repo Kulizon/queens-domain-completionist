@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+mod/Completionist/hidden_categories.txt
+mod/Completionist/Scripts/local_config.lua
+mod/Completionist/selftest_results.txt

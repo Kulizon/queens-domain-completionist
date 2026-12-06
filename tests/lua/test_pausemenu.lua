@@ -1,0 +1,148 @@
+local M = require("ue4ss_mock")
+
+local function load()
+    M.reset()
+    M.unloadMod()
+    package.loaded["qd_data"] = M.fakeData()
+    local W = M.world()
+    local pm = M.pauseMenu()
+    local PM = require("cm.pausemenu")
+    return PM, pm, W
+end
+
+local function order(pm)
+    local out = {}
+    for _, c in ipairs(pm.__list.__children) do out[#out + 1] = c.__name end
+    return table.concat(out, ",")
+end
+
+describe("pause menu button", function()
+    it("adds a wrapped button right after ChallengesBox, like the game's own buttons", function()
+        local PM, pm = load()
+        PM.Poll()
+        truthy(PM.HasButton(), "button is in the menu")
+        eq(order(pm), "SizeBox_4,SizeBox_2,TitleSpacer,ItemActioNText,SkipCutsceneBox,SizeBox_1,QuitToDesktopBox," ..
+            "StatusBox,GuideBox,ChallengesBox,CM_CompletionistBox,BestiaryBox,PhotoModeBox")
+        local box = pm.__list.__children[11]
+        eq(box.__class.__name, "SizeBox")
+        eq(box.HeightOverride, 50)
+        truthy(box.bOverride_HeightOverride)
+        falsy(box.bOverride_WidthOverride, "width not forced, like ChallengesBox")
+        eq(box.__children[1], PM.Button(), "our FS_Button inside the box")
+    end)
+    it("keeps the layout of the buttons it moves", function()
+        local PM, pm = load()
+        PM.Poll()
+        eq(pm.BestiaryBox.Slot.Padding.Top, 22, "re-added Bestiary keeps its padding")
+        eq(pm.__list.__children[11].Slot.Padding.Top, 20, "new box copies ChallengesBox's padding")
+    end)
+    it("copies the button style and the label border + text style", function()
+        local PM, pm = load()
+        PM.Poll()
+        local btn = PM.Button()
+        eq(btn.Style, pm.Challenges.Style, "HighlightButton style")
+        eq(btn.SpecialSounds, true)
+        -- SetContentForSlot isn't callable in the game: the label goes into the Subcontent NamedSlot widget
+        local slotWidget = btn.WidgetTree.RootWidget.__children[2]
+        eq(slotWidget.__name, "Subcontent")
+        local border = slotWidget.__children[1]
+        truthy(border, "label border in the Subcontent named slot")
+        truthy(M.logged("label set via named slot widget"))
+        eq(border.__class.__name, "Border")
+        falsy(border == pm.Challenges.__slots["Subcontent"], "a new border, not the Challenges one")
+        eq(border.HorizontalAlignment, 2)
+        eq(border.Padding.Top, 1)
+        eq(border.BrushColor.A, 0, "invisible until focused, like the game's")
+        near(border.Background.TintColor.SpecifiedColor.G, 0.545139, 1e-6, "green focus tint")
+        eq(border.Visibility, 3)
+        local text = border.__children[1]
+        eq(text.__class.__name, "CommonTextBlock")
+        eq(text.Text, "Completionist")
+        eq(text.Style, pm.ChallengesLabel and pm.ChallengesLabel.Style or text.Style)
+        eq(text.Style.__name, "DefaultTextStyle_C")
+        eq(text.Slot.HorizontalAlignment, 2)
+        eq(pm.Challenges.__slots["Subcontent"].__children[1].Text, "Challenges", "the original label is untouched")
+    end)
+    it("adds the button while the pause menu is being built, before it is drawn", function()
+        M.reset()
+        M.unloadMod()
+        package.loaded["qd_data"] = M.fakeData()
+        M.world()
+        local PM = require("cm.pausemenu")
+        truthy(PM.HookConstruct(), "Construct hooked")
+        local pm = M.pauseMenu()
+        M.callHook("/Game/UI/Menus/PauseMenu.PauseMenu_C:Construct", pm)
+        truthy(PM.HasButton(), "button there without waiting for the timer")
+        eq(PM.Menu(), pm)
+    end)
+    it("tries once per pause menu - no retry loop", function()
+        local PM, pm = load()
+        for _ = 1, 10 do PM.Poll() end
+        eq(#pm.__list.__children, 13)
+        eq(M.count("CreateWidget"), 1)
+    end)
+    it("logs a failure once and doesn't retry", function()
+        local PM, pm = load()
+        pm.Challenges, pm.Guides, pm.Statusbutton, pm.OptionsButton, pm.ContinueButton = nil, nil, nil, nil, nil
+        PM.Poll()
+        PM.Poll()
+        local n = 0
+        for _, l in ipairs(M.logs) do if l:find("could not add the button") then n = n + 1 end end
+        eq(n, 1)
+    end)
+    it("works when a new pause menu instance is created", function()
+        local PM, pm = load()
+        PM.Poll()
+        pm:RemoveFromParent()
+        local pm2 = M.pauseMenu()
+        PM.Poll()
+        truthy(PM.HasButton())
+        eq(PM.Menu(), pm2)
+    end)
+    it("only fires for its own button", function()
+        local PM, pm = load()
+        local clicks = 0
+        PM.onClick = function() clicks = clicks + 1 end
+        PM.Poll()
+        local hook = "/Game/UI/UI_Style/FS_Button.FS_Button_C:BP_OnClicked"
+        M.callHook(hook, pm.OptionsButton)
+        M.advance(100)
+        eq(clicks, 0)
+        PM.Button():BP_OnClicked()
+        M.advance(100)
+        eq(clicks, 1)
+    end)
+    it("falls back to the CommonUI hook when FS_Button can't be hooked", function()
+        local PM = load()
+        M.unhookable["/Game/UI/UI_Style/FS_Button.FS_Button_C:BP_OnClicked"] = true
+        local clicks = 0
+        PM.onClick = function() clicks = clicks + 1 end
+        PM.Poll()
+        M.callHook("/Script/CommonUI.CommonButtonBase:BP_OnClicked", PM.Button())
+        M.advance(100)
+        eq(clicks, 1)
+    end)
+    it("opens with Enter while the button is focused", function()
+        local PM = load()
+        local clicks = 0
+        PM.onClick = function() clicks = clicks + 1 end
+        PM.Poll()
+        PM.OnKey("RETURN")
+        M.advance(100)
+        eq(clicks, 0, "not focused")
+        PM.Button():SetFocus()
+        PM.OnKey("RETURN")
+        M.advance(100)
+        eq(clicks, 1)
+    end)
+    it("does nothing while the game isn't paused or the menu isn't on screen", function()
+        local PM, pm = load()
+        M.paused = false
+        PM.Poll()
+        eq(#pm.__list.__children, 12)
+        M.paused = true
+        pm:RemoveFromParent()
+        PM.Poll()
+        eq(#pm.__list.__children, 12)
+    end)
+end)

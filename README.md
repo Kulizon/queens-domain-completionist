@@ -1,0 +1,125 @@
+<p align="center"><img src="assets/logo.png" alt="QD Completionist" width="720"></p>
+
+# QD Completionist
+
+A mod for **Queen's Domain** that helps you reach 100 % - right inside the game,
+in the game's own style. It adds a **Completionist** entry to the pause menu
+with everything you are still missing, and lets you track, reveal and teleport
+to it.
+
+<p align="center"><img src="assets/screenshots/pause-menu.png" width="49%"> <img src="assets/screenshots/completionist-menu.png" width="49%"></p>
+
+## Features
+
+- **Completionist menu** (pause menu, or **F1**): 696 collectibles in 16
+  categories - Silver Skulls, Orbewa Eggs, Hidden Walls, Chests, Meals,
+  Star Lizards, Data Modules, Weapons, Throwing Weapons, Accessories,
+  Treasures, Energy Cells, Crystal Fragments, Upgrades, Key Items,
+  Grimoire Ink. Missing ones nearest first, collected ones greyed out. Read
+  live from your save.
+- **Track** an item (double-click): its icon, distance and height stay on
+  screen until you pick it up - even in areas that aren't loaded.
+- **Teleport** to an item (right-click), and **Go back** to where you were.
+- **Reveal** (**Home**): the icons of the missing items around you, through
+  walls. Double-click a category to hide it from reveal.
+- **Free-fly** (**F2**): fly through walls to get out of bad spots.
+
+<p align="center"><img src="assets/screenshots/tracking.png" width="49%"> <img src="assets/screenshots/reveal.png" width="49%"></p>
+
+## Install
+
+You need Queen's Domain for Windows (PC). The mod runs on
+[UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) **v4.0.0**.
+
+### 1. Back up first
+
+Copy these two folders somewhere safe before installing anything:
+
+- your saves: `%LOCALAPPDATA%\QueensDomain\Saved` (paste that into the
+  Explorer address bar)
+- the game folder, e.g. `...\steamapps\common\Queen's Domain` (Steam: right-click
+  the game > Manage > Browse local files)
+
+### 2a. Install with the script (easiest)
+
+1. Download this repository: green **Code** button > **Download ZIP**, and
+   unpack it.
+2. Open PowerShell in the unpacked folder and run (with your game folder):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 -GameDir "C:\Path\To\Queen's Domain"
+   ```
+
+   It downloads UE4SS v4.0.0 (checksum verified), puts it next to the game's
+   exe, turns UE4SS's default mods off and copies the mod in.
+3. Start the game and load your save. Press **Esc** - **Completionist** is in
+   the pause menu.
+
+### 2b. Install by hand
+
+1. Download `UE4SS_v4.0.0.zip` from the
+   [UE4SS releases](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0)
+   and unpack it into `Queen's Domain\QueensDomain\Binaries\Win64\` (next to
+   `QueensDomain-Win64-Shipping.exe`). You should now have `dwmapi.dll` and a
+   `ue4ss` folder there.
+2. Open `Win64\ue4ss\Mods\mods.txt` and set every line to `: 0`
+   (with UE4SS's default mods on, the game may not find your save).
+3. Copy the `mod\Completionist` folder from this repository to
+   `Win64\ue4ss\Mods\Completionist`.
+4. Start the game, load your save, press **Esc**.
+
+### Uninstall
+
+Delete `Win64\ue4ss\Mods\Completionist` - or run
+`.\install.ps1 -GameDir "..." -Uninstall -RemoveUE4SS` to remove UE4SS too.
+
+## Controls
+
+| Where | Input | Action |
+|---|---|---|
+| Game | **F1** | open the Completionist menu (also in the pause menu) |
+| Game | **F2** | free-fly on / off - WASD + mouse, Space up, Alt down, Shift faster |
+| Game | **Home** | reveal on / off |
+| Menu | double-click an item | track / untrack it |
+| Menu | right-click an item | teleport there |
+| Menu | double-click a category | show / hide it in reveal |
+| Menu | Left / Right, Up / Down | switch list, browse |
+| Menu | Esc | close |
+
+The **Help** button in the menu explains all of this in the game.
+
+<p align="center"><img src="assets/screenshots/help.png" width="60%"></p>
+
+## Good to know
+
+- **Back up your save** before installing, and now and then while using
+  teleport and free-fly. The mod never writes to your save, but teleporting
+  and flying put you in places the game didn't plan for.
+- **Stuck in an unloaded area?** After a teleport you hover until the area has
+  loaded. If it doesn't load, press **F2** and free-fly to the **nearest altar
+  in a loaded area**, and continue from there.
+- Collectibles from bosses, shops or quests that aren't lying in the world
+  can't be teleported to.
+- Made for game version 13540. Other versions may need the collectible data
+  regenerated with `extractor/extract.py`.
+- Settings (keys, speeds, reveal range) are in
+  `Mods\Completionist\Scripts\config.lua`. The default keys avoid those of the
+  All-in-One Compass and Seeker's Sight mods.
+
+## For developers
+
+```
+extractor/   reads the game's .pak and writes mod/Completionist/Scripts/qd_data.lua
+mod/         the UE4SS Lua mod
+tests/       Lua tests against a mock of the UE4SS API, plus extractor tests
+```
+
+Run the tests with `.\test.ps1` (creates a `.venv` with Lua 5.4 via lupa).
+
+## Credits
+
+Inspired by [qd-tools](https://github.com/Skryvvara/qd-tools). Not affiliated
+with the developers of Queen's Domain. The repository contains no game files;
+`qd_data.lua` lists collectible names and positions read from the game.
+
+MIT licensed.
