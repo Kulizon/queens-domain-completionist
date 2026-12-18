@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="QD Completionist" width="720"></p>
+<p align="center"><img src="assets/hero.png" width="100%" alt="QD Completionist: 697 collectibles, track, reveal, teleport - the Completionist menu in Queen's Domain"></p>
 
 # QD Completionist - Queen's Domain 100% completion mod
 
@@ -30,7 +30,10 @@ the PC version of the game.
   you land on the side that opens.
 - **Reveal** (**Home**): the icons of the missing items around you, through
   walls. Double-click a category to hide it from reveal.
-- **Free-fly** (**F2**): fly through walls to get out of bad spots.
+- **Free-fly** (**F2**): fly through walls to get out of bad spots. While you
+  fly, the game loads areas only when you pass its hidden loading points, so
+  some places can stay empty. To get somewhere far, teleport from the menu
+  instead.
 
 <p align="center"><img src="assets/screenshots/tracking.png" width="100%" alt="A tracked chest: its icon and distance stay on screen in the game world"></p>
 
@@ -107,6 +110,8 @@ The **Help** button in the menu explains all of this in the game.
   and flying put you in places the game didn't plan for.
 - **Stuck after a teleport?** Some items lie in rooms that only open from
   outside. Press **F2** and free-fly through the wall, **F2** again to land.
+- **Stuck in an area that didn't load?** Don't fly around looking for it:
+  open the menu and teleport to any item nearby. That loads the area properly.
 - Progress matches the game's own counters: hidden walls that a lever, rune or
   another wall opens count once their switches are used, and the chest count
   includes the 3 Mimics (as the game's does).

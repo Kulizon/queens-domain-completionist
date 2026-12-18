@@ -284,3 +284,15 @@ describe("menu layout (real data)", function()
         eq(#problems, 0, table.concat(problems, "\n", 1, math.min(#problems, 15)))
     end)
 end)
+
+describe("help texts", function()
+    it("each fits in its two lines (about 130 characters)", function()
+        local src = io.open("mod/Completionist/Scripts/cm/menu.lua"):read("a")
+        local n = 0
+        for text in src:gmatch('{ "[^"]+", "([^"]+)" },') do
+            n = n + 1
+            truthy(#text <= 130, #text .. " characters: " .. text)
+        end
+        truthy(n >= 6, "found the help texts")
+    end)
+end)

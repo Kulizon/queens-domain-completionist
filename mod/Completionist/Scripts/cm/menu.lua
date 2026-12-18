@@ -53,7 +53,7 @@ local HELP = {
     { "Track", "Double-click an item. Its icon, distance and height stay on screen until you collect it. Double-click again to stop." },
     { "Reveal", "Shows the icons of the missing items in the area around you, through walls. Toggle it here or with Home in the game." },
     { "Categories", "Double-click a category to show or hide its items in reveal. Hidden categories are greyed out." },
-    { "Free-fly", "F2 in the game. Move where you look with WASD and the mouse, Space up, Alt down, Shift faster. F2 again to land." },
+    { "Free-fly", "F2. Fly where you look: WASD, Space up, Alt down, Shift faster, F2 lands. Areas may not load as you fly: to go far, teleport." },
     { "Lists", "Left / Right switch between categories and items, Up / Down browse, Enter teleports, Esc closes." },
 }
 
