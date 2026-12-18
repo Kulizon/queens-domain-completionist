@@ -25,7 +25,9 @@ the PC version of the game.
 - **Teleport** to an item (right-click), and **Go back** to where you were.
   The game loads the item's surroundings exactly as its own fast travel to
   the nearest save point would, so doors, levers and enemies around it work
-  as usual. At a hidden wall you land on the side that opens.
+  as usual. You take no damage while it loads and for a few seconds after
+  you land, so enemies spawning around you can't kill you. At a hidden wall
+  you land on the side that opens.
 - **Reveal** (**Home**): the icons of the missing items around you, through
   walls. Double-click a category to hide it from reveal.
 - **Free-fly** (**F2**): fly through walls to get out of bad spots.
