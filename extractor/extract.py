@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import math
 import os
 import re
 import sys
@@ -179,9 +180,12 @@ class Game:
 
 
 class Actor:
-    __slots__ = ("map", "name", "cls", "class_path", "props", "guids", "loc", "yaw", "defaults")
+    __slots__ = ("map", "name", "cls", "class_path", "props", "guids", "loc", "yaw", "defaults",
+                 "activated_by", "referenced")
 
     def __init__(self, **kw):
+        self.activated_by: list[tuple[str, list[str]]] = []  # (actor name, its GUIDs) that switch this one on
+        self.referenced = False  # does any other actor of its sublevel point at it?
         for k, v in kw.items():
             setattr(self, k, v)
 
@@ -197,6 +201,25 @@ class Actor:
         return self.defaults.get(name)
 
 
+# Properties through which one actor switches others on: a lever's or a rune's
+# ActivatableTargets, a gargoyle switch's ThingsToActivate, a receptacle's ActivationTarget.
+ACTIVATION_PROP = re.compile(r"(?i)activat|target")
+
+
+def export_refs(value, out: set[str]) -> set[str]:
+    """Names of the same-package objects (exports) a property value points at."""
+    if isinstance(value, ObjRef):
+        if value.index > 0:
+            out.add(value.path)
+    elif isinstance(value, dict):
+        for v in value.values():
+            export_refs(v, out)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            export_refs(v, out)
+    return out
+
+
 def scan_maps(game: Game, log) -> list[Actor]:
     pak = game.pak
     maps = sorted(
@@ -205,6 +228,9 @@ def scan_maps(game: Game, log) -> list[Actor]:
     )
     offsets: dict[str, tuple] = {}
     actors: list[Actor] = []
+    # (sublevel, actor name) -> actors that activate it / that point at it in any way
+    activators: dict[tuple[str, str], list[tuple[str, list[str]]]] = collections.defaultdict(list)
+    referenced: set[tuple[str, str]] = set()
     for m in maps:
         t0 = time.time()
         map_name = m.rsplit("/", 1)[-1]
@@ -228,6 +254,14 @@ def scan_maps(game: Game, log) -> list[Actor]:
                 continue
             p = pkg.props(e)
             guids = [g for g in (p.get("GUIDs") or []) if isinstance(g, str)]
+            for key, value in p.items():
+                if key in ("RootComponent", "BlueprintCreatedComponents"):
+                    continue
+                targets = export_refs(value, set()) - {e.name}
+                for t in targets:
+                    referenced.add((map_name, t))
+                    if ACTIVATION_PROP.search(key):
+                        activators[(map_name, t)].append((e.name, guids))
             if not guids:
                 continue
             loc, yaw = None, 0.0
@@ -246,6 +280,8 @@ def scan_maps(game: Game, log) -> list[Actor]:
         off = offsets.get(a.map)
         if a.loc is not None and off:
             a.loc = tuple(a.loc[i] + off[i] for i in range(3))
+        a.activated_by = activators.get((a.map, a.name), [])
+        a.referenced = (a.map, a.name) in referenced
     return actors
 
 
@@ -271,6 +307,8 @@ def category(game: Game, a: Actor) -> str | None:
         return None if a.prop("Don'tCountForAchievement") else "wall"
     if "Chest" in c and "Pickup" not in c and "Runecharm" not in c and "Mimic" not in c:
         return "chest"
+    if p.startswith("/Game/Enemies/Mimic/") and "Spawner" in c:
+        return "chest"  # a chest that turns out to be a Mimic; the game's chest count includes it
     if "FishWife_Egg" in c:
         return "egg"
     if "GrimoireInk" in p or "GrimoireInk" in c:
@@ -320,8 +358,35 @@ def pretty_class(c: str) -> str:
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", c.replace("_", " ")).strip()
 
 
+def is_true(v) -> bool:
+    return v is True or v == "True"
+
+
+def unobtainable(a: Actor) -> bool:
+    """A pickup that only appears when something activates it, but nothing in its
+    sublevel does - a leftover copy that never shows up in the game (the extra
+    Plasma Knife and Vampiric Blade in 500_AUT)."""
+    return is_true(a.prop("RequireActivation")) and not a.referenced
+
+
+def switch_opened(a: Actor) -> tuple[list[list[str]], int] | None:
+    """For a hidden wall that a lever, rune or another wall opens: the GUIDs of
+    those activators and how many of them must be used. Such walls don't save
+    their own state (unless SaveActivatedState), the activators do."""
+    if not is_true(a.prop("ActivatableMode")) or is_true(a.prop("SaveActivatedState")):
+        return None
+    groups = [g for _name, g in a.activated_by if g]
+    if not groups:
+        return None
+    need = a.prop("ActivationCountRequirement")
+    need = need if isinstance(need, int) and need > 0 else 1
+    return groups, min(need, len(groups))
+
+
 def display_name(game: Game, a: Actor, cat: str) -> tuple[str, str]:
     """(name, icon texture path) for an actor."""
+    if cat == "chest" and "Mimic" in a.cls:
+        return "Mimic", ""
     for path in granted_items(a):
         it = game.items.get(path)
         if it and it["name"]:
@@ -338,13 +403,107 @@ def display_name(game: Game, a: Actor, cat: str) -> tuple[str, str]:
     return pretty_class(a.cls), ""
 
 
+# -- level loading ----------------------------------------------------------------
+#
+# The game streams its areas through level lists (FS_LevelList: a set of
+# sublevels). Triggers you walk through push them on the level manager's stack;
+# fast travel to a save point or teleporter (FS_LocationData) loads that
+# point's list instead. A teleport of ours does the same as fast travel to the
+# save point nearest the item whose list contains the item's sublevel.
+
+LEVEL_LISTS = "/Game/RuinsLevel/Maps/LevelLists/"
+AREAS = "/Game/Blueprints/Areas/"
+
+
+def _assets_under(game: Game, folder: str) -> list[str]:
+    out = []
+    for k in sorted(game.pak.entries):
+        if k.endswith(".uasset"):
+            gp = game.pak.game_path(k)
+            if gp and gp.startswith(folder):
+                out.append(gp)
+    return out
+
+
+def level_lists(game: Game) -> dict[str, list[str]]:
+    """Level list object path -> the sublevels it streams in."""
+    out: dict[str, list[str]] = {}
+    for gp in _assets_under(game, LEVEL_LISTS):
+        pkg = game.package(gp)
+        for e in (pkg.exports if pkg else []):
+            if pkg.class_of(e)[0] == "FS_LevelList":
+                out[f"{gp}.{e.name}"] = [n for n in (pkg.props(e).get("LevelNames") or []) if isinstance(n, str)]
+    return out
+
+
+def travel_spots(game: Game, lists: dict[str, list[str]]) -> list[dict]:
+    """Save points: where fast travel puts you and the level list it loads there."""
+    out = []
+    for gp in _assets_under(game, AREAS):
+        if "/Other/" in gp:  # developer test zones
+            continue
+        pkg = game.package(gp)
+        for e in (pkg.exports if pkg else []):
+            # save points only: the teleporters' data (TeleporterData_C) pairs a hub pad
+            # in the Green Ruins with another area's list
+            if pkg.class_of(e)[0] != "AreaName_C":
+                continue
+            p = pkg.props(e)
+            ll, td = p.get("LevelList"), p.get("TeleportDestTransform")
+            t = td.get("Translation") if isinstance(td, dict) else None
+            if ll is None or t is None or str(ll) not in lists:
+                continue
+            # how fast travel hands the list to the level manager: most save points'
+            # lists are trigger lists (like the ones the area's gates push)
+            out.append({"name": game.tr(p.get("AreaName")).strip() or e.name, "list": str(ll), "loc": tuple(t),
+                        "triggers": is_true(p.get("bLevelListIsFromTriggers"))})
+    return out
+
+
+def pick_spot(spots: list[dict], lists: dict[str, list[str]], map_name: str, loc) -> int | None:
+    """Index of the nearest spot whose level list streams `map_name` (None if no list does)."""
+    best = None
+    for i, s in enumerate(spots):
+        if map_name in lists.get(s["list"], ()):
+            d = math.dist(loc, s["loc"])
+            if best is None or d < best[0]:
+                best = (d, i)
+    return best[1] if best else None
+
+
 # -- output ---------------------------------------------------------------------
 
 def lua_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 
-def write_lua(path: str, entries: list[dict], version: str, source: str) -> None:
+def collectibles(game: Game, actors: list[Actor], spots: list[dict] | None = None,
+                 lists: dict[str, list[str]] | None = None) -> list[dict]:
+    """The menu's entries, in menu order."""
+    entries = []
+    for a in actors:
+        cat = category(game, a)
+        if not cat or a.loc is None or unobtainable(a):
+            continue
+        name, icon = display_name(game, a, cat)
+        e = {
+            "cat": cat, "name": name, "icon": icon, "map": a.map, "area": area_name(a.map),
+            "x": a.loc[0], "y": a.loc[1], "z": a.loc[2], "yaw": a.yaw, "guids": a.guids,
+            "id": f"{a.map}:{a.name}", "diff": difficulty(a), "spot": None, "activators": None, "need": 0,
+        }
+        if cat == "wall":
+            sw = switch_opened(a)
+            if sw:
+                e["activators"], e["need"] = sw
+        if spots and lists:
+            e["spot"] = pick_spot(spots, lists, a.map, a.loc)
+        entries.append(e)
+    order = {c[0]: i for i, c in enumerate(CATEGORIES)}
+    entries.sort(key=lambda e: (order[e["cat"]], e["area"], e["name"], e["id"]))
+    return entries
+
+
+def write_lua(path: str, entries: list[dict], version: str, source: str, spots: list[dict] | None = None) -> None:
     lines = [
         "-- Generated by extractor/extract.py - do not edit by hand.",
         f"-- Source: {os.path.basename(source)} (game version {version}), {datetime.date.today().isoformat()}",
@@ -355,15 +514,31 @@ def write_lua(path: str, entries: list[dict], version: str, source: str) -> None
     for cid, name, icon in CATEGORIES:
         lines.append(f"    {{ id = {lua_str(cid)}, name = {lua_str(name)}, icon = {lua_str(icon)} }},")
     lines.append("  },")
+    lines.append("  -- the game's save points: n = name, l = level list fast travel loads there,")
+    lines.append("  -- t = it is a trigger list (bLevelListIsFromTriggers), x/y/z = arrival")
+    lines.append("  spots = {")
+    for s in spots or []:
+        x, y, z = s["loc"]
+        t = ", t = true" if s.get("triggers") else ""
+        lines.append(f"    {{ n = {lua_str(s['name'])}, l = {lua_str(s['list'])}{t}, x = {x:.0f}, y = {y:.0f}, z = {z:.0f} }},")
+    lines.append("  },")
     lines.append("  -- c = category, n = name, m = sublevel, a = area, x/y/z = world position, r = yaw,")
-    lines.append("  -- d = game's difficulty tag (hidden / later), i = icon texture, g = save GUIDs")
+    lines.append("  -- d = game's difficulty tag (hidden / later), i = icon texture, g = save GUIDs,")
+    lines.append("  -- s = spot whose level list loads the item's area, ga / gn = GUIDs of the switches that")
+    lines.append("  -- open a hidden wall (one list per switch) and how many of them it takes")
     lines.append("  items = {")
     for e in entries:
         g = ", ".join(lua_str(x) for x in e["guids"])
+        extra = ""
+        if e.get("spot") is not None:
+            extra += f", s = {e['spot'] + 1}"
+        if e.get("activators"):
+            groups = ", ".join("{ " + ", ".join(lua_str(x) for x in grp) + " }" for grp in e["activators"])
+            extra += f", ga = {{ {groups} }}, gn = {e['need']}"
         lines.append(
             f"    {{ c = {lua_str(e['cat'])}, n = {lua_str(e['name'])}, m = {lua_str(e['map'])}, a = {lua_str(e['area'])}, "
             f"x = {e['x']:.0f}, y = {e['y']:.0f}, z = {e['z']:.0f}, r = {e['yaw']:.0f}, d = {lua_str(e['diff'])}, "
-            f"i = {lua_str(e['icon'])}, id = {lua_str(e['id'])}, g = {{ {g} }} }},"
+            f"i = {lua_str(e['icon'])}, id = {lua_str(e['id'])}, g = {{ {g} }}{extra} }},"
         )
     lines.append("  },")
     lines.append("}")
@@ -400,17 +575,10 @@ def main() -> None:
             print(f"{cat:<10} {n:4d}  {cls}")
         return
 
-    entries = []
-    for a in actors:
-        cat = category(game, a)
-        if not cat or a.loc is None:
-            continue
-        name, icon = display_name(game, a, cat)
-        entries.append({
-            "cat": cat, "name": name, "icon": icon, "map": a.map, "area": area_name(a.map),
-            "x": a.loc[0], "y": a.loc[1], "z": a.loc[2], "yaw": a.yaw, "guids": a.guids,
-            "id": f"{a.map}:{a.name}", "diff": difficulty(a),
-        })
+    lists = level_lists(game)
+    spots = travel_spots(game, lists)
+    log(f"  {len(lists)} level lists, {len(spots)} save points")
+    entries = collectibles(game, actors, spots, lists)
     # every icon must be a texture that exists in this game version
     for cid, _name, icon in CATEGORIES:
         if icon and game.pak.content_path(icon) + ".uasset" not in game.pak.entries:
@@ -418,11 +586,12 @@ def main() -> None:
     for e in entries:
         if e["icon"] and game.pak.content_path(e["icon"]) + ".uasset" not in game.pak.entries:
             e["icon"] = ""
-    order = {c[0]: i for i, c in enumerate(CATEGORIES)}
-    entries.sort(key=lambda e: (order[e["cat"]], e["area"], e["name"], e["id"]))
-    write_lua(args.out, entries, version, pak_path)
+    write_lua(args.out, entries, version, pak_path, spots)
     per = collections.Counter(e["cat"] for e in entries)
     log("  " + ", ".join(f"{name}: {per.get(cid, 0)}" for cid, name, _ in CATEGORIES))
+    nospot = collections.Counter(e["map"] for e in entries if e["spot"] is None)
+    if nospot:
+        log("  no save point loads: " + ", ".join(f"{m} ({n})" for m, n in sorted(nospot.items())))
     log(f"wrote {len(entries)} collectibles to {args.out}")
 
 

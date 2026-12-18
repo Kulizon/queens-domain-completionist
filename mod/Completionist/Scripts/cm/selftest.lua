@@ -12,6 +12,11 @@ local Menu = require("cm.menu")
 local Move = require("cm.movement")
 local Markers = require("cm.markers")
 local PauseMenu = require("cm.pausemenu")
+local Levels = require("cm.levels")
+local Audit = require("cm.audit")
+
+local okLC, LC = pcall(require, "local_config")
+if not okLC or type(LC) ~= "table" then LC = {} end
 
 local ST = { done = false, running = false }
 
@@ -19,6 +24,10 @@ local ST = { done = false, running = false }
 -- the PC) captures the screen when this line appears in UE4SS.log.
 local function Screenshot(name)
     U.Log("SELFTEST SCREENSHOT " .. name)
+    if LC.SelfTestShots then
+        -- the engine's own picture too (Saved/Screenshots), UI included
+        U.Try("shot", function() U.KSL():ExecuteConsoleCommand(U.Pawn(), "shot showui", U.Controller()) end)
+    end
 end
 
 local results = {}
@@ -46,7 +55,9 @@ local function countShown(root, pred)
     return ok and n or -1
 end
 
--- Steps run one after another; each returns ok, detail and may ask for a wait (ms) before the next.
+-- Steps run one after another; each returns ok, detail and may ask for a wait
+-- before the next: milliseconds, or a function polled every 0.5 s until it
+-- returns true (at most 25 s). ok == "skip" runs the step without a report line.
 local steps = {}
 local function step(name, fn) table.insert(steps, { name = name, fn = fn }) end
 
@@ -56,6 +67,31 @@ step("player", function()
     return p ~= nil and pc ~= nil and ok and U.Valid(mc),
         string.format("pawn %s, controller %s, movement %s", p and U.Name(p) or "-", pc and U.Name(pc) or "-",
             ok and U.Valid(mc) and U.Name(mc) or "-")
+end)
+
+step("game level loading", function()
+    -- only looks things up: the level manager, its functions and every save point's level list
+    local lm = Levels.Manager()
+    if not lm then return false, "FS_LevelManager default object not found" end
+    local fns = {}
+    for _, f in ipairs({ "RunPriorityLoad", "ClearTriggerLevelLists", "IsProcessingLevelChanges" }) do
+        local ok, fn = pcall(function() return lm[f] end)
+        if not ok or fn == nil then table.insert(fns, f) end
+    end
+    local found, missing, seen = 0, {}, {}
+    for _, s in ipairs(Data.spots or {}) do
+        if not seen[s.l] then
+            seen[s.l] = true
+            if U.Asset(s.l) then found = found + 1 else table.insert(missing, s.l:match("([^.]+)$")) end
+        end
+    end
+    local here = U.Location(U.Pawn())
+    local spot = Levels.SpotNear(here)
+    return #fns == 0 and #missing == 0,
+        string.format("%d level lists found%s%s; busy %s; save point here: %s", found,
+            #missing > 0 and (", missing " .. table.concat(missing, ", ")) or "",
+            #fns > 0 and ("; missing functions " .. table.concat(fns, ", ")) or "",
+            tostring(Levels.Busy()), spot and spot.n or "-")
 end)
 
 step("progress (live save)", function()
@@ -76,6 +112,18 @@ step("progress (save file agrees)", function()
     local onlyFile = 0
     for g in pairs(set) do if not live[g] then onlyFile = onlyFile + 1 end end
     return okL and onlyFile == 0, string.format("file has %d states, %d not in memory (should be 0)", n, onlyFile)
+end)
+
+step("counts match the game", function()
+    -- the game's own counters in the save: walls and chests the mod must agree with
+    local rows, why = Audit.CompareCounters()
+    if not rows then return false, why end
+    local ok, parts = true, {}
+    for _, r in ipairs(rows) do
+        ok = ok and r.mod == r.game
+        table.insert(parts, string.format("%s: mod %d, game %s", r.cat, r.mod, tostring(r.game)))
+    end
+    return ok, table.concat(parts, "; ")
 end)
 
 step("game UI assets", function()
@@ -324,6 +372,20 @@ step("teleport lands", function()
     return not Move.flying, "status: " .. tostring(Move.status), 500
 end)
 
+step("no damage just after a teleport", function()
+    local p = U.Pawn()
+    local okA, a = pcall(function() return p.bCanBeDamaged end)
+    local okB, b = pcall(function() return p.HasPitInvincibility end)
+    return Move.Protected() and okA and a == false and okB and b == true,
+        string.format("bCanBeDamaged %s, HasPitInvincibility %s", tostring(okA and a), tostring(okB and b)), 7500
+end)
+
+step("damage protection ends", function()
+    local p = U.Pawn()
+    local ok, a = pcall(function() return p.bCanBeDamaged end)
+    return not Move.Protected() and ok and a == true, "bCanBeDamaged " .. tostring(ok and a)
+end)
+
 step("teleport back", function()
     local p = U.Pawn()
     Move.Back()
@@ -347,8 +409,11 @@ step("teleport into an unloaded area", function()
     end
     if not best then return true, "every nearby missing item is in a loaded area - skipped" end
     ST.farItem = best
+    ST.forcedBefore = Levels.forcedCount
     Move.TeleportTo(best)
-    return true, string.format("%s in %s (%s), %.0f m away", best.n, best.a, best.m, best._dist / 100), 9000
+    local spot = Levels.SpotFor(best)
+    return true, string.format("%s in %s (%s), %.0f m away; the game loads the areas of save point %s", best.n, best.a,
+        best.m, best._dist / 100, spot and spot.n or "- (none)"), 13000
 end)
 
 step("unloaded area loads and we land", function()
@@ -356,9 +421,10 @@ step("unloaded area loads and we land", function()
     if not it then return true, "skipped" end
     local Levels = require("cm.levels")
     local loaded = Levels.IsLoaded(it.m)
+    local byGame = Levels.forcedCount == ST.forcedBefore
     Screenshot("far_teleport")
-    return loaded and not Move.flying, string.format("%s loaded: %s, landed: %s, status: %s", it.m, tostring(loaded),
-        tostring(not Move.flying), tostring(Move.status)), 1500
+    return loaded and not Move.flying, string.format("%s loaded: %s (%s), landed: %s, status: %s", it.m, tostring(loaded),
+        byGame and "by the game's level manager" or "we had to force it", tostring(not Move.flying), tostring(Move.status)), 1500
 end)
 
 step("teleport back from there", function()
@@ -372,6 +438,132 @@ step("back again", function()
     local d = U.Dist(U.Location(U.Pawn()), ST.hopFrom)
     return d < 300 and not Move.flying, string.format("%.0f units from the start, status %s", d, tostring(Move.status))
 end)
+
+-- Every hidden wall (install.ps1 -SelfTestWalls): teleport to each area that has
+-- walls, read every loaded wall's own Opened flag and compare it with the mod.
+-- Only reads: it opens nothing. Ends back where it started.
+if LC.SelfTestWalls then
+    -- SelfTestWalls = "720_SZ" checks only the walls whose id starts with it
+    local only = type(LC.SelfTestWalls) == "string" and LC.SelfTestWalls or ""
+    local walls = {}
+    for _, it in ipairs(Data.items) do
+        if it.c == "wall" and it.id:sub(1, #only) == only then table.insert(walls, it) end
+    end
+    table.sort(walls, function(a, b) return a.id < b.id end)
+    ST.wallSeen, ST.wallHops, ST.wallForced = {}, 0, 0
+
+    step("walls: start", function()
+        ST.wallFrom = U.Location(U.Pawn())
+        Audit.ReadWalls(ST.wallSeen)
+        return "skip"
+    end)
+    for _, it in ipairs(walls) do
+        step("walls: " .. it.id, function()
+            if ST.wallSeen[it.id] ~= nil then return "skip" end -- already read while visiting a neighbour
+            local forced = Levels.forcedCount
+            ST.wallHops = ST.wallHops + 1
+            Move.TeleportTo(it)
+            local landedFor, started = 0, os.time()
+            return "skip", nil, function()
+                if Move.flying then return false end
+                landedFor = landedFor + 1
+                if landedFor < 3 then return false end -- let the walls restore their state
+                if Levels.forcedCount > forced then ST.wallForced = ST.wallForced + 1 end
+                local n = Audit.ReadWalls(ST.wallSeen)
+                U.Log(string.format("SELFTEST walls: %s (%s) - %d walls loaded here, landed after %d s, %s", it.id, it.a,
+                    n, os.time() - started,
+                    Levels.forcedCount > forced and "we had to load the level" or "the game loaded the area"))
+                if ST.wallSeen[it.id] == nil then
+                    -- not read although we are there: show what the game has under that name
+                    local name = it.id:match(":(.+)$")
+                    U.Log(string.format("SELFTEST walls:   %s not read; level %s shown: %s", it.id, it.m,
+                        tostring(Levels.IsLoaded(it.m))))
+                    for _, w in ipairs(FindAllOf("SecretWall_C") or {}) do
+                        if U.Valid(w) and U.Name(w) == name then
+                            local ok, o = pcall(function() return w.Opened end)
+                            U.Log("SELFTEST walls:   found " .. U.FullName(w) .. " Opened=" .. tostring(ok and o))
+                        end
+                    end
+                end
+                return true
+            end
+        end)
+    end
+    step("hidden walls vs the game", function()
+        Audit.ReadWalls(ST.wallSeen)
+        Progress.Refresh()
+        local r = Audit.CompareWalls(ST.wallSeen)
+        for _, m in ipairs(r.mismatches) do U.Log("SELFTEST wall differs: " .. m) end
+        return #r.mismatches == 0 and #r.unseen == 0,
+            string.format("%d/%d walls read (%d open in the game), %d differ from the mod%s; %d teleports, %d needed a forced load",
+                r.seen, r.seen + #r.unseen, r.open, #r.mismatches,
+                #r.unseen > 0 and (", never loaded: " .. table.concat(r.unseen, ", ")) or "", ST.wallHops, ST.wallForced)
+    end)
+    step("walls: back to the start", function()
+        if not ST.wallFrom then return true, "skipped" end
+        Move.backStack = { ST.wallFrom }
+        Move.Back()
+        return "skip", nil, function() return not Move.flying end
+    end)
+    step("back at the start", function()
+        local d = ST.wallFrom and U.Dist(U.Location(U.Pawn()), ST.wallFrom) or 0
+        return d < 300 and not Move.flying, string.format("%.0f units from the start", d)
+    end)
+end
+
+-- Every area the game's fast travel can load (install.ps1 -SelfTestAreas):
+-- teleport to one item in each sublevel and check that the game's level
+-- manager showed it, and that it is still shown a moment after landing.
+if LC.SelfTestAreas then
+    local firstIn, maps = {}, {}
+    for _, it in ipairs(Data.items) do
+        if it.m and not firstIn[it.m] and Levels.SpotFor(it) then
+            firstIn[it.m] = it
+            table.insert(maps, it.m)
+        end
+    end
+    table.sort(maps)
+    ST.areaBad, ST.areaHops = {}, 0
+    step("areas: start", function()
+        ST.areaFrom = U.Location(U.Pawn())
+        return "skip"
+    end)
+    for _, m in ipairs(maps) do
+        local it = firstIn[m]
+        step("areas: " .. m, function()
+            local forced, started, landedFor = Levels.forcedCount, os.time(), 0
+            ST.areaHops = ST.areaHops + 1
+            Move.TeleportTo(it)
+            return "skip", nil, function()
+                if Move.flying then return false end
+                landedFor = landedFor + 1
+                if landedFor < 5 then return false end -- 2 s after landing: did the gates hide it again?
+                local byGame, shown = Levels.forcedCount == forced, Levels.IsLoaded(m)
+                if not byGame or not shown then table.insert(ST.areaBad, m) end
+                local spot = Levels.SpotFor(it)
+                U.Log(string.format("SELFTEST areas: %-22s via %-24s landed after %d s, %s, shown 2 s later: %s", m,
+                    spot.n .. (spot.t and " (t)" or ""), os.time() - started,
+                    byGame and "the game loaded it" or "WE HAD TO LOAD IT", tostring(shown)))
+                return true
+            end
+        end)
+    end
+    step("areas the game loads", function()
+        return #ST.areaBad == 0, string.format("%d areas, the game showed %d by itself%s", ST.areaHops,
+            ST.areaHops - #ST.areaBad, #ST.areaBad > 0 and ("; not: " .. table.concat(ST.areaBad, ", ")) or "")
+    end)
+    step("areas: back to the start", function()
+        Move.backStack = { ST.areaFrom }
+        Move.Back()
+        return "skip", nil, function() return not Move.flying end
+    end)
+end
+
+-- Screenshot tour for the README (install.ps1 -SelfTestShots): only the tour runs.
+if LC.SelfTestShots then
+    for i = #steps, 1, -1 do steps[i] = nil end
+    require("cm.showcase")(step, Screenshot, ST)
+end
 
 step("diagnostics", function()
     require("cm.diag").Dump()
@@ -392,6 +584,26 @@ local function finish()
         f:close()
     end
     ST.running, ST.done = false, true
+    if LC.SelfTestQuit then
+        -- unattended run: close the game once the results are written
+        U.After(4000, function()
+            U.Log("SELFTEST quitting the game")
+            U.Try("QuitGame", function() U.KSL():QuitGame(U.Pawn(), U.Controller(), 0, false) end)
+        end)
+    end
+end
+
+-- Waits `wait` (ms, or a function polled until true) and then calls `nextFn`.
+local function After(wait, nextFn)
+    if type(wait) ~= "function" then return U.After(wait or 300, nextFn) end
+    local polled = 0
+    local function poll()
+        polled = polled + 1
+        local ok, done = pcall(wait)
+        if (ok and done) or not ok or polled >= 50 then return nextFn() end
+        U.After(500, poll)
+    end
+    U.After(500, poll)
 end
 
 local function run(i)
@@ -401,10 +613,12 @@ local function run(i)
     if not ok then
         report(false, s.name, "error: " .. tostring(res))
         wait = 500
+    elseif res == "skip" then
+        wait = wait or 0
     else
         report(res and true or false, s.name, detail)
     end
-    U.After(wait or 300, function() run(i + 1) end)
+    After(wait, function() run(i + 1) end)
 end
 
 function ST.Start()

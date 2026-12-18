@@ -11,9 +11,17 @@ return {
 
     -- Teleport
     TeleportHeight = 120,        -- arrive this many units above the item, then drop down
+    WallFrontDistance = 150,     -- hidden walls: arrive this far in front of the side that opens
     AutoLand = true,             -- hover until the item's area has loaded and there is floor below, then land
-    ForceLoadAfterSeconds = 2,   -- if the game hasn't loaded the item's area by then, ask the engine to
+    GameLoadsAreas = true,       -- load the item's surroundings like the game's fast travel to the nearest save point
+    SameAreaMeters = 40,         -- closer than this (and already loaded): don't touch the game's level loading
+    GameLoadWaitSeconds = 8,     -- how long the game gets to show the item's area before we load just the item's level
+                                 -- (in tests it showed every area within 3-4 s; you land as soon as it is there)
+    ForceLoadAfterSeconds = 2,   -- ...and how long without the game's level loading (Dekanima, or it failed)
     LandTimeoutSeconds = 20,
+    ProtectSeconds = 6,          -- no damage while you hover or free-fly, and this long after you land
+                                 -- (enemies spawn as the area loads around you); 0 = off
+    FirstTeleportTip = true,     -- on the first teleport of a session: how to get out if you land in a closed room
 
     -- Free-fly (GMod-style noclip: no momentum, move where you look)
     -- WASD + mouse, Space up, Left Alt down (Ctrl is the game's dash), Left Shift fast

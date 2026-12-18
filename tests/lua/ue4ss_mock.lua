@@ -24,6 +24,7 @@ function M.reset()
     M.viewW, M.viewH, M.dpi = 1920, 1080, 1.0
     M.traceHit = false
     M.forceLoadWorks, M.teleportFails, M.deltaSeconds, M.namedSlotApiFails, M.focused = nil, nil, nil, nil, nil
+    M.levelManagerLoads, M.levelManagerBusy = nil, nil
     M.keysDown = {}
     M.viewport = {}
     M.unhookable = {}
@@ -548,6 +549,15 @@ function M.defineClasses()
         RefreshRuneVisionEffect = function() record("RefreshRuneVisionEffect", {}) end,
         OpenPauseMenu = function() record("OpenPauseMenu", {}) M.pauseMenu() end,
     }, function(o) o.CharacterMovement = M.new(M.classes["/Script/Engine.CharacterMovementComponent"]) end)
+    -- a hidden wall: Opened is the game's own state of it
+    C("/Game/Blueprints/SecretWall.SecretWall_C", Actor, {}, function(o) o.Opened = false end)
+    -- the title screen: picking a save slot loads it
+    C("/Game/UI/Title/TitleScreenUI.TitleScreenUI_C", Object, {
+        SaveSlotSelected = function(s, index, backup, backupSlot)
+            record("SaveSlotSelected", { index = index, backup = backup, backupSlot = backupSlot })
+            if s.__onLoad then s.__onLoad(index) end
+        end,
+    })
     C("/Script/Engine.PlayerCameraManager", Actor, {
         GetCameraLocation = function(s) return vec(s.__loc) end,
         GetCameraRotation = function(s) return { Pitch = 0, Yaw = s.__yaw or 0, Roll = 0 } end,
@@ -636,6 +646,8 @@ function M.defineClasses()
     })
     lib("/Script/Engine.Default__KismetSystemLibrary", {
         LineTraceSingle = function(_, ctx, from, to) record("LineTraceSingle", { from = vec(from), to = vec(to) }) return M.traceHit end,
+        QuitGame = function(_, ctx, pc, pref, ignore) record("QuitGame", { pref = pref }) end,
+        ExecuteConsoleCommand = function(_, ctx, cmd, pc) record("ExecuteConsoleCommand", { cmd = cmd }) end,
     })
     lib("/Script/Engine.Default__KismetMathLibrary", {})
     lib("/Script/UMG.Default__WidgetBlueprintLibrary", {
@@ -665,6 +677,26 @@ function M.defineClasses()
     lib("/Script/Engine.Default__KismetMaterialLibrary", {
         SetScalarParameterValue = function(_, _, mpc, name, v) record("SetScalarParameterValue", { mpc = mpc, name = name:ToString(), value = v }) end,
     })
+    -- Queen's Domain's level manager: static functions, called on its default object.
+    -- M.levelManagerLoads: RunPriorityLoad makes the list's levels visible (M.levelListLevels).
+    M.levelListLevels = {
+        ["/Game/RuinsLevel/Maps/LevelLists/AutumnIsland.AutumnIsland"] = { "500_AUT" },
+        ["/Game/RuinsLevel/Maps/LevelLists/GreenRuins.GreenRuins"] = { "100_GR" },
+    }
+    lib("/Script/QueensDomain.Default__FS_LevelManager", {
+        RunPriorityLoad = function(_, ctx, list, fromTriggers)
+            record("RunPriorityLoad", { list = list and list.__path, fromTriggers = fromTriggers, ctx = ctx })
+            if M.levelManagerLoads then
+                local want = {}
+                for _, m in ipairs(M.levelListLevels[list.__path] or {}) do want[m] = true end
+                for _, o in ipairs(M.objects) do
+                    if want[rawget(o, "__map") or ""] then o.__visible = true end
+                end
+            end
+        end,
+        ClearTriggerLevelLists = function(_, ctx) record("ClearTriggerLevelLists", { ctx = ctx }) end,
+        IsProcessingLevelChanges = function() return M.levelManagerBusy == true end,
+    })
 
     M.asset("/Game/UI/UI_Style/FontStyles/Rockwell.Rockwell", M.classes["/Script/Engine.Font"])
     M.asset("/Game/UI/UI_Style/UIBG_MI.UIBG_MI", M.classes["/Script/Engine.MaterialInstanceConstant"])
@@ -681,7 +713,14 @@ end
 -- a small world: player, controller, camera, game instance with a save
 ---------------------------------------------------------------------------
 
--- opts.collected = { "GUIDHEX", ... }, opts.at = {X,Y,Z}, opts.yaw
+-- A hidden wall placed in a level, e.g. M.wall("100_GR", "SecretWall6", true).
+function M.wall(map, name, opened)
+    local path = string.format("/Game/RuinsLevel/Maps/%s.%s:PersistentLevel.%s", map, map, name)
+    return M.new(M.classes["/Game/Blueprints/SecretWall.SecretWall_C"], name, { Opened = opened == true }, path)
+end
+
+-- opts.collected = { "GUIDHEX", ... }, opts.at = {X,Y,Z}, opts.yaw,
+-- opts.counters = { TotalChestsOpened = 0, ... } (the game's counters in the save)
 function M.world(opts)
     opts = opts or {}
     local W = {}
@@ -701,8 +740,13 @@ function M.world(opts)
     W.pc.__yaw = opts.yaw or 0
     local entries = {}
     for _, g in ipairs(opts.collected or {}) do table.insert(entries, { k = M.guid(g), v = 1 }) end
+    local counters = {}
+    for k, v in pairs(opts.counters or { TotalChestsOpened = 0, TotalSecretDoorsOpened = 0 }) do
+        table.insert(counters, { k = FName(k), v = v })
+    end
+    table.sort(counters, function(a, b) return a.k:ToString() < b.k:ToString() end)
     W.slot = M.new(M.classes["/Game/Blueprints/SaveSystem/FS_SaveSlot.FS_SaveSlot_C"], "FS_SaveSlot_C_0",
-        { SavableActorStates = M.TMap(entries) })
+        { SavableActorStates = M.TMap(entries), NamedSaveData = M.TMap(counters) })
     W.gi = M.new(M.classes["/Game/Blueprints/FS_GameInstance.FS_GameInstance_C"], "FS_GameInstance_C_0",
         { ActiveSaveSlot = opts.noSave and M.invalid or W.slot })
     return W
@@ -779,12 +823,16 @@ function M.fakeData()
             { id = "egg", name = "Orbewa Eggs", icon = "/Game/Icons/Egg" },
             { id = "chest", name = "Chests", icon = "" },
         },
+        spots = {
+            { n = "Camp", l = "/Game/RuinsLevel/Maps/LevelLists/GreenRuins.GreenRuins", x = 0, y = 0, z = 0 },
+            { n = "Overlook", l = "/Game/RuinsLevel/Maps/LevelLists/AutumnIsland.AutumnIsland", t = true, x = -88000, y = 0, z = 0 },
+        },
         items = {
-            { c = "skull", n = "Skull A", m = "100_GR", a = "Isle", x = 1000, y = 0, z = 0, r = 0, d = "", i = "", id = "s1", g = { "00000000000000000000000000000001" } },
-            { c = "skull", n = "Skull B", m = "100_GR", a = "Isle", x = 5000, y = 0, z = 500, r = 0, d = "hidden", i = "", id = "s2", g = { "00000000000000000000000000000002" } },
-            { c = "skull", n = "Skull C", m = "500_AUT", a = "Ancient", x = -90000, y = 0, z = 0, r = 0, d = "later", i = "", id = "s3", g = { "FFFFFFFF80000000000000000000ABCD" } },
-            { c = "egg", n = "Egg A", m = "100_GR", a = "Isle", x = 0, y = 2000, z = 0, r = 0, d = "", i = "/Game/Icons/EggItem", id = "e1", g = { "000000000000000000000000000000E1" } },
-            { c = "chest", n = "Chest", m = "100_GR", a = "Isle", x = 300, y = 300, z = 0, r = 0, d = "", i = "", id = "c1", g = { "000000000000000000000000000000C1", "000000000000000000000000000000C2" } },
+            { c = "skull", n = "Skull A", m = "100_GR", a = "Isle", x = 1000, y = 0, z = 0, r = 0, d = "", i = "", id = "s1", g = { "00000000000000000000000000000001" }, s = 1 },
+            { c = "skull", n = "Skull B", m = "100_GR", a = "Isle", x = 5000, y = 0, z = 500, r = 0, d = "hidden", i = "", id = "s2", g = { "00000000000000000000000000000002" }, s = 1 },
+            { c = "skull", n = "Skull C", m = "500_AUT", a = "Ancient", x = -90000, y = 0, z = 0, r = 0, d = "later", i = "", id = "s3", g = { "FFFFFFFF80000000000000000000ABCD" }, s = 2 },
+            { c = "egg", n = "Egg A", m = "100_GR", a = "Isle", x = 0, y = 2000, z = 0, r = 0, d = "", i = "/Game/Icons/EggItem", id = "e1", g = { "000000000000000000000000000000E1" }, s = 1 },
+            { c = "chest", n = "Chest", m = "100_GR", a = "Isle", x = 300, y = 300, z = 0, r = 0, d = "", i = "", id = "c1", g = { "000000000000000000000000000000C1", "000000000000000000000000000000C2" }, s = 1 },
         },
     }
 end

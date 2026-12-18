@@ -8,13 +8,13 @@ a **Completionist** entry to the pause menu with all your **missing items**,
 and lets you track, reveal and teleport to them. It is a UE4SS Lua mod for
 the PC version of the game.
 
-<p align="center"><img src="assets/screenshots/reveal.png" width="100%" alt="Reveal in Queen's Domain: icons and distances of nearby missing collectibles, shown through walls"></p>
+<p align="center"><img src="assets/screenshots/reveal.png" width="100%" alt="Reveal in Queen's Domain: the icons and distances of a Silver Skull, a hidden wall and a meal nearby, shown through the dungeon walls"></p>
 
-<p align="center"><img src="assets/screenshots/completionist-menu.png" width="100%" alt="The Completionist menu: collectible categories with collected counts (265 / 696), and the missing Silver Skulls listed by area and distance"></p>
+<p align="center"><img src="assets/screenshots/completionist-menu.png" width="100%" alt="The Completionist menu: categories with collected counts (499 / 697, finished ones marked, some hidden from reveal), and the 4 missing Throwing Weapons above the greyed-out collected ones"></p>
 
 ## Features
 
-- **Completionist menu** (pause menu, or **F1**): 696 collectibles in 16
+- **Completionist menu** (pause menu, or **F1**): 697 collectibles in 16
   categories - Silver Skulls, Orbewa Eggs, Hidden Walls, Chests, Meals,
   Star Lizards, Data Modules, Weapons, Throwing Weapons, Accessories,
   Treasures, Energy Cells, Crystal Fragments, Upgrades, Key Items,
@@ -23,6 +23,9 @@ the PC version of the game.
 - **Track** an item (double-click): its icon, distance and height stay on
   screen until you pick it up - even in areas that aren't loaded.
 - **Teleport** to an item (right-click), and **Go back** to where you were.
+  The game loads the item's surroundings exactly as its own fast travel to
+  the nearest save point would, so doors, levers and enemies around it work
+  as usual. At a hidden wall you land on the side that opens.
 - **Reveal** (**Home**): the icons of the missing items around you, through
   walls. Double-click a category to hide it from reveal.
 - **Free-fly** (**F2**): fly through walls to get out of bad spots.
@@ -100,9 +103,11 @@ The **Help** button in the menu explains all of this in the game.
 - **Back up your save** before installing, and now and then while using
   teleport and free-fly. The mod never writes to your save, but teleporting
   and flying put you in places the game didn't plan for.
-- **Stuck in an unloaded area?** After a teleport you hover until the area has
-  loaded. If it doesn't load, press **F2** and free-fly to the **nearest altar
-  in a loaded area**, and continue from there.
+- **Stuck after a teleport?** Some items lie in rooms that only open from
+  outside. Press **F2** and free-fly through the wall, **F2** again to land.
+- Progress matches the game's own counters: hidden walls that a lever, rune or
+  another wall opens count once their switches are used, and the chest count
+  includes the 3 Mimics (as the game's does).
 - Collectibles from bosses, shops or quests that aren't lying in the world
   can't be teleported to.
 - Made for game version 13540. Other versions may need the collectible data
@@ -120,6 +125,15 @@ tests/       Lua tests against a mock of the UE4SS API, plus extractor tests
 ```
 
 Run the tests with `.\test.ps1` (creates a `.venv` with Lua 5.4 via lupa).
+
+Live test in the game (back up your saves first): `.\install.ps1 -GameDir "..."
+-SelfTest -SelfTestLoadSlot 0 -SelfTestWalls -SelfTestAreas -SelfTestQuit`
+loads save slot 0 from the title screen, runs every check, visits every hidden
+wall and compares its own state with the mod, teleports into every area to
+check the game loads it, then closes the game. `-SelfTestShots` instead sets up
+the README screenshots. Results:
+`Mods\Completionist\selftest_results.txt` and `UE4SS.log`. Install again
+without `-SelfTest` afterwards.
 
 ## Credits
 

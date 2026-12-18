@@ -5,10 +5,15 @@
 --   * free-fly: every frame, along where you look - WASD, Space up, Left Alt
 --     down (Ctrl is the game's dash), Shift fast; stops the moment you let go.
 --     No collision, so you can pass through walls.
---   * teleport: hover in place (collision on, so the game's level-loading
---     volumes see you) until the item's area is loaded and there is floor
---     below, then drop. If the game doesn't load the area by itself, we ask
---     the engine to.
+--   * teleport: first have the game load the destination's surroundings the
+--     way its fast travel to the nearest save point would (levels.lua), then
+--     hover in place (collision on, so the game's level-loading volumes see
+--     you) until the item's area is loaded and there is floor below, then
+--     drop. If the area still isn't there, we ask the engine for just the
+--     item's level. Hidden walls: you arrive in front of the side that opens.
+-- While you hover or fly, and a few seconds after you land, you take no
+-- damage: the game's own switches (bCanBeDamaged, as in its cutscenes, and
+-- the short invincibility after falling into a pit), restored afterwards.
 local U = require("cm.util")
 local Config = require("config")
 local Levels = require("cm.levels")
@@ -18,10 +23,53 @@ local M = {
     noclip = false,   -- free-fly (we move the player)
     backStack = {},   -- positions before each teleport
     status = nil,     -- short message for the UI
+    tipShown = false, -- the first-teleport tip, once per session
+    Flash = function() end, -- on-screen message (main.lua: Markers.Flash)
 }
 
 local MOVE_NONE, MOVE_FALLING = 0, 3
 local landTimer = nil
+
+-- Damage protection: the pawn, its own values before, and until when.
+local guard = { pawn = nil, before = nil, untilT = 0 }
+
+local function SetProtection(p, on, before)
+    pcall(function() p.bCanBeDamaged = (not on) and before.canBeDamaged or false end)
+    pcall(function() p.HasPitInvincibility = on or before.pit end)
+end
+
+-- Keeps the player safe while flying and for Config.ProtectSeconds after;
+-- called every frame.
+local function Guard()
+    if (Config.ProtectSeconds or 0) <= 0 then return end
+    local now = os.time()
+    if M.flying then
+        local p = U.Pawn()
+        if p and p ~= guard.pawn then
+            if guard.pawn and U.Valid(guard.pawn) then SetProtection(guard.pawn, false, guard.before) end
+            local okA, a = pcall(function() return p.bCanBeDamaged end)
+            local okB, b = pcall(function() return p.HasPitInvincibility end)
+            guard.pawn = p
+            guard.before = { canBeDamaged = not okA or a ~= false, pit = okB and b == true }
+            U.Log("protected from damage")
+        end
+        guard.untilT = now + Config.ProtectSeconds
+    end
+    if not guard.pawn then return end
+    if not U.Valid(guard.pawn) then
+        guard.pawn = nil
+        return
+    end
+    if now >= guard.untilT and not M.flying then
+        SetProtection(guard.pawn, false, guard.before)
+        guard.pawn = nil
+        U.Log("damage protection off")
+        return
+    end
+    -- again every frame: the game may switch them back (end of a cutscene, pit timer)
+    SetProtection(guard.pawn, true, guard.before)
+end
+M.Protected = function() return guard.pawn ~= nil end
 
 local function MoveComp(p)
     local ok, mc = pcall(function() return p.CharacterMovement end)
@@ -82,6 +130,7 @@ end
 
 -- Every frame: keep the game's movement frozen; in free-fly move the player.
 function M.Tick()
+    Guard()
     if not M.flying then return end
     local p, pc = U.Pawn(), U.Controller()
     if not p or not pc then return end
@@ -137,16 +186,20 @@ function M.CancelLanding()
 end
 
 -- After a teleport: hover until the item's area is loaded and there is floor below, then drop.
-local function LandWhenReady(map)
+-- `gameLoads`: the game's level manager is loading the surroundings, so give it time.
+local function LandWhenReady(map, gameLoads)
     M.CancelLanding()
     local started = os.time()
     local forced = false
+    local wait = gameLoads and Config.GameLoadWaitSeconds or Config.ForceLoadAfterSeconds
     local function check()
         local p = U.Pawn()
         if not p or not M.flying or M.noclip then return end
         local waited = os.time() - started
-        local areaReady = (not map) or Levels.IsLoaded(map)
-        if not areaReady and not forced and waited >= Config.ForceLoadAfterSeconds then
+        -- while the game is still streaming the new areas in, wait (but not forever)
+        local settled = not gameLoads or waited >= wait or not Levels.Busy()
+        local areaReady = ((not map) or Levels.IsLoaded(map)) and settled
+        if map and not Levels.IsLoaded(map) and not forced and waited >= wait then
             forced = true
             Levels.ForceLoad(map)
             M.status = "Loading the area..."
@@ -185,6 +238,35 @@ local function MoveTo(dest)
     return true
 end
 
+-- Where a teleport puts you: above the item; for a hidden wall, in front of
+-- the side that opens (the wall's forward side - the secret room is behind it).
+function M.Destination(item)
+    local x, y = item.x, item.y
+    if item.c == "wall" and item.r then
+        local yaw = math.rad(item.r)
+        x = x + math.cos(yaw) * Config.WallFrontDistance
+        y = y + math.sin(yaw) * Config.WallFrontDistance
+    end
+    return { X = x, Y = y, Z = item.z + Config.TeleportHeight }
+end
+
+-- Lets the game load the surroundings of `to` (a save point), unless we only
+-- hop within an area that is already there (`loaded`: the item's level was
+-- shown before the move).
+local function LoadAreas(spot, from, to, loaded)
+    if not Config.GameLoadsAreas or not spot then return false end
+    local near = from and U.Dist(from, to) < Config.SameAreaMeters * 100
+    if near and loaded then return false end
+    return Levels.LoadSpot(spot)
+end
+
+local function Tip()
+    if M.tipShown or not Config.FirstTeleportTip then return end
+    M.tipShown = true
+    M.Flash(string.format("Landed in a closed room or behind a wall? %s: free-fly through walls, %s again to land",
+        Config.FlyKey, Config.FlyKey), 10)
+end
+
 function M.TeleportTo(item)
     local p = U.Pawn()
     local pc = U.Controller()
@@ -199,12 +281,16 @@ function M.TeleportTo(item)
     end
     M.CancelLanding()
     M.SetFly(true, false) -- hover
-    local dest = { X = item.x, Y = item.y, Z = item.z + Config.TeleportHeight }
+    local dest = M.Destination(item)
+    -- like the game's fast travel: move first, then hand the area's list to the level manager
+    local loaded = item.m and Levels.IsLoaded(item.m)
     MoveTo(dest)
+    local gameLoads = LoadAreas(Levels.SpotFor(item), here, dest, loaded)
     if pc then Face(pc, dest, { X = item.x, Y = item.y, Z = item.z }) end
     U.Log(string.format("teleported to %s (%s, %s) at %.0f %.0f %.0f", item.n, item.a, tostring(item.m), dest.X, dest.Y, dest.Z))
     M.status = "Teleported to " .. item.n
-    if Config.AutoLand then LandWhenReady(item.m) end
+    Tip()
+    if Config.AutoLand then LandWhenReady(item.m, gameLoads) end
     return true
 end
 
@@ -216,9 +302,13 @@ function M.Back()
     end
     M.CancelLanding()
     M.SetFly(true, false)
-    MoveTo({ X = pos.X, Y = pos.Y, Z = pos.Z + 30 })
+    local p = U.Pawn()
+    local dest = { X = pos.X, Y = pos.Y, Z = pos.Z + 30 }
+    local from = p and U.Location(p)
+    MoveTo(dest)
+    local gameLoads = LoadAreas(Levels.SpotNear(pos), from, dest, true)
     M.status = "Back where you were"
-    if Config.AutoLand then LandWhenReady(nil) end
+    if Config.AutoLand then LandWhenReady(nil, gameLoads) end
     return true
 end
 

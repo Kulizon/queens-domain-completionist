@@ -23,6 +23,7 @@ U.Log(string.format("loaded: %d collectibles in %d categories (game data %s). %s
     #Data.items, #Data.categories, Data.version, Config.MenuKey, Config.FlyKey, Config.RevealKey))
 
 Menu.actions.Diag = Diag.Dump
+Move.Flash = Markers.Flash -- teleport tips on screen
 
 -- Pause menu button -> open the screen on top of the pause menu.
 PauseMenu.onClick = function(pm)
@@ -77,11 +78,28 @@ if not okLC or type(LocalConfig) ~= "table" then LocalConfig = {} end
 -- Start-up toggles once the player exists; the live self-test once you have
 -- been in the world (not paused) for a few seconds.
 local started, inWorld = false, 0
+local titleFor, loadAsked = 0, false
+
+-- Unattended self-test (install.ps1 -SelfTestLoadSlot N): on the title screen,
+-- load save slot N the way clicking it in Load Game does.
+local function LoadSlotFromTitle()
+    local slot = LocalConfig.SelfTestLoadSlot
+    if not LocalConfig.SelfTest or type(slot) ~= "number" or loadAsked then return end
+    local ui = FindFirstOf("TitleScreenUI_C")
+    if not U.Valid(ui) then return end
+    titleFor = titleFor + 1
+    if titleFor < (LocalConfig.SelfTestLoadDelaySeconds or 12) then return end
+    loadAsked = true
+    U.Log("self-test: loading save slot " .. slot .. " from the title screen")
+    U.Try("SaveSlotSelected", function() ui:SaveSlotSelected(slot, false, 0) end)
+end
+
 U.Every(1000, function()
     PauseMenu.HookConstruct()
     local p = U.Pawn()
     if not p then
         inWorld = 0
+        LoadSlotFromTitle()
         return
     end
     if not started then

@@ -49,7 +49,7 @@ local catIndex = {}
 for i, c in ipairs(Data.categories) do catIndex[c.id] = i end
 
 local HELP = {
-    { "Teleport", "Right-click an item. You hover until its area has loaded, then land next to it. Go back returns you to where you were." },
+    { "Teleport", "Right-click an item to land by it, with its area loaded as fast travel would (at hidden walls, on the side that opens). Stuck? F2." },
     { "Track", "Double-click an item. Its icon, distance and height stay on screen until you collect it. Double-click again to stop." },
     { "Reveal", "Shows the icons of the missing items in the area around you, through walls. Toggle it here or with Home in the game." },
     { "Categories", "Double-click a category to show or hide its items in reveal. Hidden categories are greyed out." },

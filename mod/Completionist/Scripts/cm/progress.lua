@@ -3,7 +3,8 @@
 -- Primary source: the live save object in memory
 --   FS_GameInstance_C.ActiveSaveSlot (FS_SaveSlot_C) .SavableActorStates (TMap<FGuid, SavableActorState>)
 -- Fallback: World0.sav on disk (only as fresh as the last save).
--- An item counts as collected when any of its GUIDs is in that map.
+-- An item counts as collected when any of its GUIDs is in that map (or, for a
+-- hidden wall opened by switches, when enough of its switches are).
 local U = require("cm.util")
 local Config = require("config")
 local Data = require("qd_data")
@@ -199,6 +200,20 @@ end
 function P.IsCollected(item)
     for _, g in ipairs(item.g) do
         if P.collected[g] then return true end
+    end
+    -- A hidden wall that levers, runes or another wall open saves nothing
+    -- itself: it is open once `gn` of its switches (`ga`, GUIDs per switch) are.
+    if item.ga then
+        local used = 0
+        for _, switch in ipairs(item.ga) do
+            for _, g in ipairs(switch) do
+                if P.collected[g] then
+                    used = used + 1
+                    break
+                end
+            end
+        end
+        if used >= (item.gn or #item.ga) then return true end
     end
     return false
 end

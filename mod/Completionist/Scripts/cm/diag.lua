@@ -30,6 +30,12 @@ function D.Dump()
     local _, have, total = Progress.Stats()
     line("progress", string.format("%d / %d from %s (%d saved states)%s", have, total, Progress.source, Progress.count,
         Progress.error and (" - " .. Progress.error) or ""))
+    local rows, why = require("cm.audit").CompareCounters()
+    for _, r in ipairs(rows or {}) do
+        line("counted " .. r.cat, string.format("mod %d, game %s (%s)%s", r.mod, tostring(r.game), r.key,
+            r.mod == r.game and "" or "  <-- differs"))
+    end
+    if not rows then line("game counters", why) end
     line("paused", U.IsPaused())
     for _, cls in ipairs({ "LevelStreamingDynamic", "LevelStreamingAlwaysLoaded", "LevelStreaming" }) do
         local all = FindAllOf(cls)

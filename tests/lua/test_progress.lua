@@ -113,6 +113,38 @@ describe("progress: live memory", function()
     end)
 end)
 
+describe("progress: hidden walls opened by switches", function()
+    -- such a wall saves nothing itself; its levers / runes / the other wall do
+    local function loadWall(collected)
+        M.reset()
+        M.unloadMod()
+        local data = M.fakeData()
+        data.items = {
+            { c = "skull", n = "Wall", m = "100_GR", a = "Isle", x = 0, y = 0, z = 0, r = 0, d = "", i = "", id = "w1",
+              g = { "000000000000000000000000000000A0" },
+              ga = { { "000000000000000000000000000000A1" }, { "000000000000000000000000000000A2", "000000000000000000000000000000A3" } },
+              gn = 2 },
+        }
+        package.loaded["qd_data"] = data
+        M.world({ collected = collected })
+        local P = require("cm.progress")
+        P.Refresh()
+        return P, data.items[1]
+    end
+    it("is open once enough of its switches are used", function()
+        local P, wall = loadWall({ "000000000000000000000000000000A1", "000000000000000000000000000000A3" })
+        truthy(P.IsCollected(wall), "both switches (the second one by its other GUID)")
+    end)
+    it("is still closed with too few switches", function()
+        local P, wall = loadWall({ "000000000000000000000000000000A1" })
+        falsy(P.IsCollected(wall), "one of two")
+    end)
+    it("is open when it saved its own state", function()
+        local P, wall = loadWall({ "000000000000000000000000000000A0" })
+        truthy(P.IsCollected(wall))
+    end)
+end)
+
 describe("progress: lists", function()
     it("lists missing items nearest first", function()
         local P = load({ collected = { "00000000000000000000000000000001" } })

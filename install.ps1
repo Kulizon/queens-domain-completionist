@@ -3,6 +3,7 @@
 
     .\install.ps1 -GameDir "D:\Gry\Queen's Domain"              install / update
     .\install.ps1 -GameDir "..." -SelfTest                      + run the live self-test in the next game session
+        [-SelfTestLoadSlot 0] [-SelfTestWalls] [-SelfTestAreas] [-SelfTestShots] [-SelfTestQuit]  unattended: load slot 0, check every hidden wall / every area fast travel loads, quit
     .\install.ps1 -GameDir "..." -Uninstall [-RemoveUE4SS]      remove the mod (and UE4SS)
 
   Only adds files under QueensDomain\Binaries\Win64 (dwmapi.dll + ue4ss\). Make a
@@ -12,6 +13,11 @@ param(
     [Parameter(Mandatory = $true)][string]$GameDir,
     [string]$ModSource = "",   # default: mod\Completionist next to this script
     [switch]$SelfTest,
+    [int]$SelfTestLoadSlot = -1, # with -SelfTest: load this save slot from the title screen (0 = World0)
+    [switch]$SelfTestWalls,      # with -SelfTest: also visit every hidden wall and compare it with the game
+    [switch]$SelfTestAreas,      # with -SelfTest: also teleport into every area and check the game loads it
+    [switch]$SelfTestShots,      # with -SelfTest: instead of the checks, set up the README screenshots
+    [switch]$SelfTestQuit,       # with -SelfTest: close the game when the self-test is done
     [switch]$Uninstall,
     [switch]$RemoveUE4SS
 )
@@ -83,6 +89,11 @@ $save = Get-ChildItem (Join-Path $env:LOCALAPPDATA "QueensDomain\Saved\SaveGames
 $lc = @("-- Written by install.ps1 for this PC.", "return {")
 if ($save) { $lc += "    SaveFile = [[$($save.FullName)]]," }
 $lc += "    SelfTest = $(if ($SelfTest) { 'true' } else { 'false' }),"
+if ($SelfTest -and $SelfTestLoadSlot -ge 0) { $lc += "    SelfTestLoadSlot = $SelfTestLoadSlot," }
+if ($SelfTest -and $SelfTestWalls) { $lc += "    SelfTestWalls = true," }
+if ($SelfTest -and $SelfTestAreas) { $lc += "    SelfTestAreas = true," }
+if ($SelfTest -and $SelfTestShots) { $lc += "    SelfTestShots = true," }
+if ($SelfTest -and $SelfTestQuit) { $lc += "    SelfTestQuit = true," }
 $lc += "}"
 Write-NoBom (Join-Path $modDst "Scripts\local_config.lua") $lc
 if (Test-Path (Join-Path $modDst "selftest_results.txt")) { Remove-Item (Join-Path $modDst "selftest_results.txt") }

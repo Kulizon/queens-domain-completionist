@@ -140,6 +140,13 @@ class ClassificationTests(unittest.TestCase):
             with self.subTest(cls=cls):
                 self.assertEqual(self.cat(cls, pkg), want)
 
+    def test_mimics_count_as_chests(self):
+        """The game's chest total (TotalChestsOpened) includes the chests that turn into a Mimic."""
+        self.assertEqual(self.cat("Mimic_Red_Spawner_C", "/Game/Enemies/Mimic/Red/Mimic_Red_Spawner"), "chest")
+        self.assertIsNone(self.cat("Mimic_BP_C", "/Game/Enemies/Mimic/Mimic_BP"))
+        a = FakeActor("Mimic_Spawner_C", "/Game/Enemies/Mimic/Mimic_Spawner.Mimic_Spawner_C")
+        self.assertEqual(extract.display_name(None, a, "chest"), ("Mimic", ""))
+
     def test_walls_that_dont_count_are_skipped(self):
         self.assertEqual(self.cat("SecretWall_C", "/Game/Blueprints/SecretWall"), "wall")
         self.assertIsNone(self.cat("SecretWall_C", "/Game/Blueprints/SecretWall", props={"Don'tCountForAchievement": True}))
@@ -155,6 +162,51 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(extract.granted_items(a), ["/Game/B.B"])
 
 
+class LinkTests(unittest.TestCase):
+    """Which actors switch others on, and what follows from it."""
+
+    def test_export_refs_finds_same_package_objects_anywhere_in_a_value(self):
+        v = [ObjRef(12, "SecretWall6"), {"Target": ObjRef(-3, "/Game/Other.Other")}, (ObjRef(7, "Lever"),), None]
+        self.assertEqual(extract.export_refs(v, set()), {"SecretWall6", "Lever"})
+
+    def test_pickup_nothing_activates_never_appears(self):
+        a = FakeActor("EnergyDagger_Pickup_C", "/Game/Items/Weapons/Daggers/EnergyDagger/EnergyDagger_Pickup.EnergyDagger_Pickup_C",
+                      props={"RequireActivation": True})
+        self.assertTrue(extract.unobtainable(a))
+        a.referenced = True
+        self.assertFalse(extract.unobtainable(a), "something in its sublevel switches it on")
+        b = FakeActor("Chakram_Pickup_C", "/Game/X.X_C")
+        self.assertFalse(extract.unobtainable(b), "no activation needed")
+
+    def test_switch_opened_wall_lists_its_switches(self):
+        wall = FakeActor("SecretWall_C", "/Game/Blueprints/SecretWall.SecretWall_C",
+                         props={"ActivatableMode": True, "ActivationCountRequirement": 4})
+        wall.activated_by = [("Rune1", ["A" * 32]), ("Rune2", ["B" * 32]), ("Hint", []), ("Rune3", ["C" * 32]), ("Rune4", ["D" * 32])]
+        groups, need = extract.switch_opened(wall)
+        self.assertEqual(groups, [["A" * 32], ["B" * 32], ["C" * 32], ["D" * 32]])
+        self.assertEqual(need, 4)
+
+    def test_walls_that_save_themselves_need_no_switches(self):
+        plain = FakeActor("SecretWall_C", "/Game/Blueprints/SecretWall.SecretWall_C")
+        plain.activated_by = [("Lever", ["A" * 32])]
+        self.assertIsNone(extract.switch_opened(plain), "opened by the player, saves its own GUID")
+        saving = FakeActor("SecretWall_C", "/Game/Blueprints/SecretWall.SecretWall_C",
+                           props={"ActivatableMode": True, "SaveActivatedState": True})
+        saving.activated_by = [("Lever", ["A" * 32])]
+        self.assertIsNone(extract.switch_opened(saving))
+        orphan = FakeActor("SecretWall_C", "/Game/Blueprints/SecretWall.SecretWall_C", props={"ActivatableMode": True})
+        self.assertIsNone(extract.switch_opened(orphan), "no known switch: keep its own GUID")
+
+    def test_pick_spot_is_the_nearest_save_point_that_loads_the_sublevel(self):
+        lists = {"/L/A.A": ["100_GR", "200_AQ"], "/L/B.B": ["500_AUT"]}
+        spots = [{"name": "far A", "list": "/L/A.A", "loc": (9000, 0, 0)},
+                 {"name": "near B", "list": "/L/B.B", "loc": (10, 0, 0)},
+                 {"name": "near A", "list": "/L/A.A", "loc": (500, 0, 0)}]
+        self.assertEqual(extract.pick_spot(spots, lists, "100_GR", (0, 0, 0)), 2)
+        self.assertEqual(extract.pick_spot(spots, lists, "500_AUT", (9000, 0, 0)), 1, "only B loads 500_AUT")
+        self.assertIsNone(extract.pick_spot(spots, lists, "760_Dekanima", (0, 0, 0)))
+
+
 GAME = os.environ.get("QD_GAME_DIR", "")
 
 
@@ -166,14 +218,12 @@ class GameIntegrationTests(unittest.TestCase):
 
         cls.game = extract.Game(Pak(extract.find_pak(GAME)))
         cls.actors = extract.scan_maps(cls.game, lambda s: None)
+        cls.lists = extract.level_lists(cls.game)
+        cls.spots = extract.travel_spots(cls.game, cls.lists)
+        cls.items = extract.collectibles(cls.game, cls.actors, cls.spots, cls.lists)
 
     def entries(self):
-        out = []
-        for a in self.actors:
-            c = extract.category(self.game, a)
-            if c and a.loc is not None:
-                out.append((c, extract.display_name(self.game, a, c)[0]))
-        return out
+        return [(e["cat"], e["name"]) for e in self.items]
 
     def test_totals(self):
         counts = {}
@@ -181,12 +231,43 @@ class GameIntegrationTests(unittest.TestCase):
             counts[c] = counts.get(c, 0) + 1
         self.assertEqual(counts["skull"], 69)
         self.assertEqual(counts["egg"], 50)
-        self.assertEqual(sum(counts.values()), 696)
+        self.assertEqual(counts["wall"], 89, "the game's All Secret Doors challenge: TotalSecretDoorsOpened 89")
+        self.assertEqual(counts["chest"], 107, "104 chests + 3 Mimics (the game's challenge says 108)")
+        self.assertEqual(sum(counts.values()), 697)
 
     def test_names_come_from_the_game(self):
         names = {n for _, n in self.entries()}
         for n in ("Strange Silver Etched Skull", "Orbewa Egg", "Roasted Poultry", "Wing Stone Fragment"):
             self.assertIn(n, names)
+
+    def test_leftover_knife_copies_are_left_out(self):
+        ids = {e["id"] for e in self.items}
+        self.assertNotIn("500_AUT:EnergyDagger_Pickup2", ids)
+        self.assertNotIn("500_AUT:Vampire_Dagger_Pickup2", ids)
+        self.assertIn("600_Castle:EnergyDagger_Pickup_2", ids, "the real Plasma Knife")
+        self.assertIn("450_MAUS_darkmaze:Vampire_Dagger_Pickup", ids, "the real Vampiric Blade")
+
+    def test_switch_opened_walls(self):
+        walls = {e["id"]: e for e in self.items if e["activators"]}
+        self.assertEqual(sorted(walls), ["100_GR:SecretWall6", "300_LIB:SecretWall10", "300_LIB:SecretWall12",
+                                         "420_MAUS_mid:SecretWall22"])
+        self.assertEqual(walls["100_GR:SecretWall6"]["activators"], [["2E16531443954C5990073BB26D23EDE9"]])
+        self.assertEqual((len(walls["300_LIB:SecretWall12"]["activators"]), walls["300_LIB:SecretWall12"]["need"]), (2, 2))
+
+    def test_save_points_say_how_fast_travel_hands_over_their_list(self):
+        by_name = {}
+        for s in self.spots:
+            by_name.setdefault(s["name"], []).append(s["triggers"])
+        self.assertEqual(by_name["Knight's Encampment"], [False], "a plain list")
+        self.assertEqual(by_name["Crumbling Stairwell"], [True], "a trigger list, like most")
+        self.assertGreater(sum(s["triggers"] for s in self.spots), len(self.spots) // 2)
+
+    def test_every_area_but_dekanima_has_a_save_point(self):
+        self.assertGreaterEqual(len(self.spots), 30)
+        missing = {e["map"] for e in self.items if e["spot"] is None}
+        self.assertEqual(missing, {"760_Dekanima"}, "only reached through its event, no level list has it")
+        castle = [e for e in self.items if e["map"] == "600_Castle"]
+        self.assertTrue(all(self.spots[e["spot"]]["list"].endswith(".AutumnIslandCastle") for e in castle))
 
 
 if __name__ == "__main__":
